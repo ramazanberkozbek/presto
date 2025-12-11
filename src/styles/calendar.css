@@ -164,10 +164,88 @@
   margin-bottom: 2rem;
 }
 
+/* Centered box wrapper for the standalone calendar (Daily Overview) */
+.calendar-box {
+  background: transparent; /* rely on page background for minimalism */
+  border-radius: 8px;
+  padding: 12px 0 8px 0;
+  margin: 0 auto 1.5rem auto;
+  max-width: 1100px;
+  width: calc(100% - 32px);
+  box-shadow: none; /* remove heavy shadow for minimal look */
+  border: 1px solid rgba(255,255,255,0.04);
+  display: block;
+}
+
+/* Make the calendar grid sit nicely inside the box and be centered */
+.calendar-box .calendar-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 8px;
+}
+
+/* Tighten up day appearance for boxed calendar */
+.calendar-box .calendar-day {
+  min-height: 44px;
+  padding: 6px 4px;
+  background: transparent;
+  border-radius: 6px;
+  border: 1px solid rgba(255,255,255,0.03);
+}
+
+.calendar-box .calendar-day:hover {
+  background: rgba(255,255,255,0.02);
+  transform: none;
+}
+
+.calendar-box .day-name {
+  font-size: 0.8rem;
+  color: rgba(255,255,255,0.65);
+}
+
+.calendar-box .calendar-day-number {
+  font-size: 0.95rem;
+  color: var(--shared-text);
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Minimal sessions table styling */
+.sessions-table-container {
+  margin-top: 10px;
+  width: 100%;
+}
+.sessions-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+.sessions-table thead th {
+  text-align: left;
+  padding: 6px 8px;
+  color: rgba(255,255,255,0.65);
+  font-weight: 600;
+  border-bottom: 1px solid rgba(255,255,255,0.03);
+}
+.sessions-table tbody td {
+  padding: 8px 8px;
+  color: var(--shared-text);
+  border-bottom: 1px solid rgba(255,255,255,0.02);
+}
+.sessions-table tbody tr:last-child td { border-bottom: none; }
+
+.timeline-wrapper { width: 100%; margin-top: 8px; }
+.timeline-hours { margin-bottom: 6px; }
+.timeline-track { height: 46px; }
+
 .calendar-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
+  gap: 0.75rem;
   margin-bottom: 2rem;
 }
 
@@ -175,6 +253,14 @@
   margin: 0;
   color: var(--accent-color);
   font-weight: 600;
+}
+
+.current-month-display,
+#current-month {
+  margin: 0;
+  color: var(--accent-color);
+  font-weight: 600;
+  font-size: 1.1rem; 
 }
 
 .nav-btn {
@@ -202,6 +288,7 @@
   grid-template-columns: repeat(7, 1fr);
   gap: 8px;
   margin-top: 1rem;
+  margin-bottom: -8px;
 }
 
 .calendar-day {
@@ -218,8 +305,8 @@
 }
 
 .calendar-day:hover {
-  background: var(--setting-item-hover-bg);
-  transform: scale(1.05);
+  /* Keep hover subtle to avoid large shifts when cell is colored */
+  background: rgba(255,255,255,0.03);
 }
 
 .calendar-day.today {
@@ -230,17 +317,28 @@
 }
 
 .calendar-day.has-sessions {
-  border-color: var(--focus-color);
-  background: var(--focus-bg-alpha);
+  /* Indicate sessions using the inner background only. Keep border transparent so
+     no layout shift or visible outline appears when a day has sessions. */
+  border-color: transparent;
+  /* Allow JavaScript to set the exact bucket color via inline style (mapMinutesToBucketColor).
+    Use a transparent fallback if JS doesn't set a color. */
+  background: transparent;
   color: var(--shared-text);
   font-weight: 600;
 }
 
 .calendar-day.selected {
+  /* Keep background/typography changes but remove border to prevent layout shift
+     The calendar-day elements already have `border: 2px solid transparent` which
+     preserves layout; do not change border-width/color when selected. */
   background: var(--setting-item-hover-bg);
   color: var(--accent-color);
   font-weight: 600;
-  border: 2px solid var(--focus-timer-color);
+  /* Ensure border remains transparent so the element size doesn't change */
+  border-color: transparent;
+  /* If a subtle focus ring is desired without affecting layout, use outline (doesn't change box size)
+     or box-shadow; currently we remove visible green border as requested. */
+  box-shadow: none;
 }
 
 .calendar-day.selected .calendar-dot {
@@ -250,6 +348,18 @@
 .calendar-day-number {
   font-size: 0.9rem;
   font-weight: 500;
+}
+
+.calendar-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--shared-text);
+  font-weight: 600;
 }
 
 .calendar-day-dots {
@@ -263,6 +373,21 @@
   height: 4px;
   border-radius: 50%;
   background: var(--focus-color);
+}
+
+/* Contribution-style indicator (GitHub-like) */
+.calendar-contrib {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  display: inline-block;
+  margin-top: 6px;
+  border: 1px solid rgba(0,0,0,0.06);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,0.02);
+}
+
+.calendar-day.today .calendar-contrib {
+  outline: 1px solid rgba(0,0,0,0.08);
 }
 
 .day-name {
@@ -914,16 +1039,80 @@
   display: block;
 }
 
+/* Yearly Peak Focus Card - ensure same visual treatment as weekly/monthly */
+.yearly-peak-focus-card {
+  background: var(--card-bg);
+  border-radius: 15px;
+  padding: 1.5rem;
+  margin-bottom: 1rem;
+  display: none; /* hidden by default, shown only when .active is present */
+  box-shadow: none;
+}
+.yearly-peak-focus-card.active {
+  display: block;
+}
+
+.yearly-peak-focus-card h3 {
+  margin: 0 0 0.75rem 0;
+  color: var(--accent-color);
+  font-weight: 600;
+  font-size: 1.1rem;
+}
+.yearly-peak-focus-card .peak-subheader {
+  color: var(--text-light);
+  font-size: 0.95rem;
+  margin-bottom: 0.75rem;
+}
+.yearly-peak-focus-card .peak-subheader .peak-time {
+  color: var(--accent-color);
+  font-weight: 700;
+}
+
 /* Monthly Peak Focus Card */
 .monthly-peak-focus-card {
   background: var(--card-bg);
   border-radius: 15px;
   padding: 1.5rem;
   margin-bottom: 1rem;
-  display: none; /* hidden by default, show only when .active */
+  display: none; 
 }
 .monthly-peak-focus-card.active {
   display: block;
+}
+
+/* Monthly Peak Day Card (Haftanın En Odaklanılan Günü) */
+.monthly-peak-day-card {
+  background: var(--card-bg);
+  border-radius: 15px;
+  padding: 1.5rem;
+  margin-bottom: 1rem;
+  display: none; 
+}
+.monthly-peak-day-card.active {
+  display: block;
+}
+
+/* Yearly Peak Day Card (Haftanın En Odaklanılan Günü - Yearly)
+   Hidden by default, shown only when .active is added (yearly period) */
+.yearly-peak-day-card {
+  background: var(--card-bg);
+  border-radius: 15px;
+  padding: 1.5rem;
+  margin-bottom: 1rem;
+  display: none;
+}
+.yearly-peak-day-card.active {
+  display: block;
+}
+.monthly-peak-day-card h3 {
+  margin: 0 0 0.75rem 0;
+  color: var(--accent-color);
+  font-weight: 600;
+  font-size: 1.05rem;
+}
+.monthly-peak-day-card .trend-comparison-text {
+  color: #999999;
+  margin-bottom: 0.75rem;
 }
 .weekly-peak-focus-card h3 {
   margin: 0 0 0.75rem 0;
@@ -1115,6 +1304,64 @@
 }
 
 .weekly-bar:hover .weekly-bar-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* Active state controlled by JS to mimic peak-chart single indicator + label */
+.weekly-bar-indicator.active {
+  transform: translateX(-50%) scale(1);
+}
+
+.weekly-bar-tooltip.active {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* Overlay holder for column hit areas (created dynamically) */
+.weekly-overlay-holder {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none; /* individual hits override to auto */
+  z-index: 15;
+}
+
+.weekly-bar-column-hit {
+  background: transparent;
+  pointer-events: auto;
+}
+
+/* Generic overlay holder and column hit for monthly/yearly/weekly */
+.bar-overlay-holder,
+.weekly-overlay-holder {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.bar-column-hit,
+.weekly-bar-column-hit {
+  background: transparent;
+  pointer-events: auto;
+}
+
+/* Ensure active class works for different bar types: */
+.monthly-bar-indicator.active,
+.yearly-bar-indicator.active,
+.timeline-bar-indicator.active {
+  transform: translateX(-50%) scale(1);
+}
+
+.monthly-bar-tooltip.active,
+.yearly-bar-tooltip.active,
+.timeline-bar-tooltip.active {
   opacity: 1;
   visibility: visible;
 }
@@ -1442,6 +1689,8 @@
   position: relative;
   background: #F5F5F5;
   border-radius: 8px;
+  /* subtle border to separate the chart from background when theme contrast is low */
+  border: 1px solid rgba(0,0,0,0.06);
   padding: 1rem 0.75rem 0 0.75rem;
   display: flex;
   flex-direction: column;
@@ -1463,7 +1712,8 @@
 
 .yearly-grid-line {
   height: 1px;
-  background: #E8E8E8;
+  /* slightly stronger line for better visibility across themes */
+  background: #E0E0E0;
   width: 100%;
 }
 
@@ -1721,6 +1971,8 @@
   color: var(--accent-color);
   font-weight: 600;
   white-space: nowrap;
+  /* Ensure hovering over the label doesn't block the parent bar hover */
+  pointer-events: none;
 }
 
 .week-days-labels {
@@ -2265,7 +2517,7 @@
 }
 
 [data-theme="dark"] .yearly-grid-line {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.14);
 }
 
 [data-theme="dark"] .yearly-y-axis span,
@@ -2372,7 +2624,7 @@
   }
 
   [data-theme="auto"] .yearly-grid-line {
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.14);
   }
 
   [data-theme="auto"] .yearly-y-axis span,

@@ -1649,6 +1649,20 @@ async function initializeApplication() {
     window.navigationManager = navigation;
     await navigation.init();
 
+    // Attach tooltips to main control buttons (uses NavigationManager's tooltip helper)
+    try {
+      const stopBtn = document.getElementById('stop-btn');
+      const playPauseBtn = document.getElementById('play-pause-btn');
+      const skipBtn = document.getElementById('skip-btn');
+      if (navigation && typeof navigation.addTooltipEvents === 'function') {
+        if (stopBtn) navigation.addTooltipEvents(stopBtn);
+        if (playPauseBtn) navigation.addTooltipEvents(playPauseBtn);
+        if (skipBtn) navigation.addTooltipEvents(skipBtn);
+      }
+    } catch (err) {
+      console.warn('Failed to attach control button tooltips:', err);
+    }
+
     // Initialize Session Manager
     console.log('📊 Initializing Session Manager...');
     sessionManager = new SessionManager(navigation);
@@ -1659,6 +1673,32 @@ async function initializeApplication() {
     // Update progress dots now that SessionManager is ready with data
     if (timer) {
         await timer.updateProgressDots();
+    }
+
+    // Refresh NavigationManager UI that depends on session data.
+    // NavigationManager was initialized earlier (before SessionManager), so
+    // re-run session-dependent population methods now that session data is available.
+    try {
+      if (navigation) {
+        if (typeof navigation.initSessionsTable === 'function') {
+          await navigation.initSessionsTable();
+        }
+
+        if (typeof navigation.refreshDataForPeriod === 'function') {
+          await navigation.refreshDataForPeriod();
+        }
+
+        // Make sure calendar and selected-day details are up-to-date
+        if (typeof navigation.updateCalendar === 'function') {
+          await navigation.updateCalendar();
+        }
+
+        if (typeof navigation.updateSelectedDayDetails === 'function') {
+          await navigation.updateSelectedDayDetails();
+        }
+      }
+    } catch (refreshErr) {
+      console.warn('Failed to refresh NavigationManager after SessionManager init:', refreshErr);
     }
 
     // Update Manager already initialized earlier

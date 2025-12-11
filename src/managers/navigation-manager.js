@@ -62,7 +62,8 @@ export class NavigationManager {
             useFixedMax: false,     // Dynamic scale based on data
             barMaxWidth: 60,        // Wider bars for 12 months
             minScale: 100,          // Higher minimum scale for yearly view
-            xAxisLabels: ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara']
+            // Start week on Monday to match TimeUtils.getWeekStart
+            xAxisLabels: ['Pzt', 'Sal', '\u00c7ar', 'Per', 'Cum', 'Cmt', 'Paz']
         });
 
         // Initialize Focus Trend component for weekly view
@@ -75,6 +76,9 @@ export class NavigationManager {
 
         // Placeholder for Peak Focus Time component (initialized lazily)
         this.weeklyPeakFocus = null;
+        this.monthlyPeakDay = null;
+    this.yearlyPeakDay = null;
+    this.yearlyPeakFocus = null;
 
         // Initialize Focus Trend component for monthly view
         this.monthlyFocusTrend = new FocusTrend({
@@ -198,14 +202,22 @@ export class NavigationManager {
         if (view === 'calendar') {
             await this.updateCalendar();
             this.updateWeekDisplay();
-            await this.updateFocusSummary();
-            await this.updateWeeklySessionsChart();
-            this.updateDailyChart();
-            this.updateDailyFocusDistribution(); // Update daily focus distribution
-            await this.updateTagUsageChart(); // Update tag usage pie chart
+            // Refresh all period-specific data (daily/weekly/monthly/yearly)
+            await this.refreshDataForPeriod();
             await this.updateSelectedDayDetails();
-            await this.updateFocusTrend(); // Add focus trend update
             await this.initSessionsTable(); // Initialize sessions table when viewing calendar
+        } else if (view === 'daily') {
+            // Daily Overview is a separate view that shows the month calendar grid.
+            // Ensure the calendar is rendered and daily-specific widgets are updated
+            await this.updateCalendar();
+            // Make sure period is set to daily for the smaller daily cards
+            this.currentPeriod = 'daily';
+            this.updatePeriodDisplay();
+            await this.refreshDataForPeriod();
+            // Also update selected day details and daily visuals
+            await this.updateSelectedDayDetails();
+            await this.updateDailyTagUsageChart();
+            this.updateDailyChart();
         } else if (view === 'settings') {
             // Settings view will be handled by SettingsManager
             if (window.settingsManager) {
@@ -288,12 +300,20 @@ export class NavigationManager {
         const weekEnd = new Date(this.selectedWeek);
         weekEnd.setDate(weekEnd.getDate() + 6);
 
-        const formatOptions = { day: 'numeric', month: 'short' };
-        const startStr = weekStart.toLocaleDateString('en-US', formatOptions);
-        const endStr = weekEnd.toLocaleDateString('en-US', formatOptions);
+        // If week is inside the same month and year, show compact range like "10-16 Jun 2025"
         const year = weekEnd.getFullYear();
-
-        weekRangeEl.textContent = `${startStr} - ${endStr} ${year}`;
+        if (weekStart.getMonth() === weekEnd.getMonth() && weekStart.getFullYear() === weekEnd.getFullYear()) {
+            const startDay = weekStart.getDate();
+            const endDay = weekEnd.getDate();
+            const monthShort = weekEnd.toLocaleDateString('en-US', { month: 'short' });
+            weekRangeEl.textContent = `${startDay}-${endDay} ${monthShort} ${year}`;
+        } else {
+            // Fallback: show full short-month start and end (e.g. "28 Feb - 5 Mar 2025")
+            const formatOptions = { day: 'numeric', month: 'short' };
+            const startStr = weekStart.toLocaleDateString('en-US', formatOptions);
+            const endStr = weekEnd.toLocaleDateString('en-US', formatOptions);
+            weekRangeEl.textContent = `${startStr} - ${endStr} ${year}`;
+        }
     }
 
     async updateFocusSummary() {
@@ -781,15 +801,17 @@ export class NavigationManager {
             return { averages, peakHour: 0, peakValue: 0 };
         }
 
-        // Sum minutes per hour across last 7 days (including today backward)
+        // Use the selected week start if available, otherwise currentDate's week
+        const weekStart = this.selectedWeek ? new Date(this.selectedWeek) : this.getWeekStart(this.currentDate);
+
+        // Sum minutes per hour across the 7 days of the selected week
         for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
-            const date = new Date(this.currentDate);
-            date.setDate(this.currentDate.getDate() - dayOffset);
+            const date = new Date(weekStart);
+            date.setDate(weekStart.getDate() + dayOffset);
 
             const sessions = window.sessionManager.getSessionsForDate(date) || [];
 
             sessions.forEach(session => {
-                // consider focus/custom sessions only
                 const type = session.session_type || session.type;
                 if (type !== 'focus' && type !== 'custom') return;
                 if (!session.start_time || !session.end_time) return;
@@ -799,10 +821,14 @@ export class NavigationManager {
                 let startMin = sh * 60 + sm;
                 let endMin = eh * 60 + em;
 
-                // normalize if session ends past midnight (endMin < startMin)
-                if (endMin <= startMin) endMin = startMin; // guard - assume no cross-midnight
+                // normalize if session ends before or equal to start - treat as zero-length
+                if (endMin <= startMin) endMin = startMin;
 
-                // iterate over hours covered
+                // Cap session to the current day (don't count minutes past midnight for this date)
+                const dayEnd = 24 * 60; // 1440 minutes
+                endMin = Math.min(endMin, dayEnd);
+
+                // iterate over hours covered on this date
                 let cur = startMin;
                 while (cur < endMin) {
                     const hour = Math.floor(cur / 60);
@@ -864,8 +890,12 @@ export class NavigationManager {
                 let startMin = sh * 60 + sm;
                 let endMin = eh * 60 + em;
 
-                // normalize if session ends past midnight (endMin <= startMin)
-                if (endMin <= startMin) endMin = startMin; // same handling as weekly
+                // normalize if session ends before or equal to start - treat as zero-length
+                if (endMin <= startMin) endMin = startMin;
+
+                // Cap session to this specific day (don't include minutes past midnight)
+                const dayEnd = 24 * 60; // 1440 minutes
+                endMin = Math.min(endMin, dayEnd);
 
                 // iterate over hours covered
                 let cur = startMin;
@@ -902,6 +932,15 @@ export class NavigationManager {
 
     async updateTagUsageChart() {
         try {
+            // Only render tag usage chart in weekly period to avoid confusion and extra work
+            if (this.currentPeriod && this.currentPeriod !== 'weekly') {
+                // If card exists, clear its contents to avoid stale visuals
+                const chartContainer = document.getElementById('tag-pie-chart');
+                const legendContainer = document.getElementById('tag-legend');
+                if (chartContainer) chartContainer.innerHTML = '';
+                if (legendContainer) legendContainer.innerHTML = '';
+                return;
+            }
             // Get all available tags
             const tags = window.tagManager ? window.tagManager.tags : [];
             
@@ -930,10 +969,15 @@ export class NavigationManager {
                 }
             }
 
-            // Get tag statistics for current week
-            const tagStatsData = this.tagStatistics.getCurrentWeekTagStats(sessions, tags);
-            
-            // Render the pie chart
+                // Build start/end for the whole week (do not mutate original week start)
+                const startDate = new Date(startOfWeek);
+                startDate.setHours(0, 0, 0, 0);
+                const endDate = new Date(startOfWeek);
+                endDate.setDate(endDate.getDate() + 6); // include full week
+                endDate.setHours(23, 59, 59, 999);
+                // Get tag statistics for the specific week
+                const tagStatsData = this.tagStatistics.getTagUsageStatistics(sessions, tags, startDate, endDate);
+            // Render the pie chart (only when weekly)
             this.tagStatistics.renderTagPieChart('tag-pie-chart', 'tag-legend', tagStatsData);
             
         } catch (error) {
@@ -946,7 +990,7 @@ export class NavigationManager {
             if (chartContainer) {
                 chartContainer.innerHTML = `
                     <div class="pie-chart-placeholder">
-                        <i class="ri-pie-chart-line"></i>
+                        <i class="ri-price-tag-line"></i>
                         <span>Error loading data</span>
                     </div>
                 `;
@@ -959,12 +1003,12 @@ export class NavigationManager {
     }
 
     async updateSelectedDayDetails(date = this.currentDate) {
-        const selectedDayTitle = document.getElementById('selected-day-title');
-        const timelineTrack = document.getElementById('timeline-track');
-        const timelineHours = document.getElementById('timeline-hours');
-        
-        // Calendar details have been removed from the UI, skip update
-        if (!selectedDayTitle || !timelineTrack || !timelineHours) return;
+    const selectedDayTitle = document.getElementById('selected-day-title');
+    const timelineTrack = document.getElementById('timeline-track');
+    const timelineHours = document.getElementById('timeline-hours');
+
+    // If title not present, nothing to update here
+    if (!selectedDayTitle) return;
 
         // Format date for display
         const dateStr = date.toLocaleDateString('en-US', {
@@ -977,14 +1021,16 @@ export class NavigationManager {
         const isToday = this.isSameDay(date, new Date());
         selectedDayTitle.textContent = isToday ? "Today's Sessions" : `${dateStr} Sessions`;
 
-        // Setup timeline hours (6 AM to 10 PM)
-        this.setupTimelineHours(timelineHours);
+        // Setup timeline hours if timeline DOM exists
+        if (timelineHours) {
+            this.setupTimelineHours(timelineHours);
+        }
 
-        // Clear previous sessions
-        timelineTrack.innerHTML = '';
-
-        // Reset timeline track height
-        timelineTrack.style.height = '50px';
+        // If timeline container exists, clear previous sessions and set height
+        if (timelineTrack) {
+            timelineTrack.innerHTML = '';
+            timelineTrack.style.height = '50px';
+        }
 
         try {
             // Get all sessions from SessionManager (now includes timer sessions automatically)
@@ -997,28 +1043,51 @@ export class NavigationManager {
             allSessions.sort((a, b) => a.start_time.localeCompare(b.start_time));
 
             if (allSessions.length === 0) {
-                const noSessions = document.createElement('div');
-                noSessions.className = 'timeline-empty';
-                noSessions.textContent = 'No sessions completed';
-                timelineTrack.appendChild(noSessions);
-                return;
+                // If there's no session data, and a timeline exists, show a placeholder there
+                if (timelineTrack) {
+                    const noSessions = document.createElement('div');
+                    noSessions.className = 'timeline-empty';
+                    noSessions.textContent = 'No sessions completed';
+                    timelineTrack.appendChild(noSessions);
+                }
+            } else {
+                // If timeline exists, render timeline session blocks
+                if (timelineTrack) {
+                    // Filter out break sessions from timeline display
+                    let visibleSessions = allSessions.filter(session => true);
+
+                    if (this.currentView === 'daily') {
+                        visibleSessions = [];
+                    }
+
+                    // Create timeline session blocks (excluding break sessions)
+                    visibleSessions.forEach(session => {
+                        this.createTimelineSession(session, date, timelineTrack, visibleSessions);
+                    });
+
+                    // Calculate and set timeline height after all sessions are added
+                    this.updateTimelineHeight(timelineTrack, visibleSessions.length);
+
+                    // Initialize timeline interactions
+                    this.initializeTimelineInteractions();
+                }
             }
 
-            // Filter out break sessions from timeline display
-            const visibleSessions = allSessions.filter(session => 
-true // All sessions are focus sessions now
-            );
+            // Also update the daily tag usage chart for this selected date
+            try {
+                await this.updateDailyTagUsageChart(date);
+            } catch (e) {
+                console.warn('Failed to update daily tag usage chart for selected day:', e);
+            }
 
-            // Create timeline session blocks (excluding break sessions)
-            visibleSessions.forEach(session => {
-                this.createTimelineSession(session, date, timelineTrack, visibleSessions);
-            });
-
-            // Calculate and set timeline height after all sessions are added
-            this.updateTimelineHeight(timelineTrack, visibleSessions.length);
-
-            // Initialize timeline interactions
-            this.initializeTimelineInteractions();
+            // Render modern session timeline card if present in DOM
+            try {
+                if (document.getElementById('session-timeline-list')) {
+                    await this.renderSessionTimeline(date);
+                }
+            } catch (e) {
+                console.warn('Failed to render session timeline:', e);
+            }
 
         } catch (error) {
             console.error('Failed to load session details:', error);
@@ -1028,6 +1097,198 @@ true // All sessions are focus sessions now
             timelineTrack.appendChild(errorItem);
         }
     }
+
+    // Render sessions as a vertical card-based timeline into #session-timeline-list
+    async renderSessionTimeline(date = this.currentDate) {
+        const listEl = document.getElementById('session-timeline-list');
+        const summaryEl = document.getElementById('session-summary');
+        if (!listEl) return;
+
+        // Clear existing
+        listEl.innerHTML = '';
+        if (summaryEl) summaryEl.textContent = '';
+
+        let sessions = [];
+        if (window.sessionManager) {
+            sessions = window.sessionManager.getSessionsForDate(date) || [];
+        }
+
+        // Sort by start_time
+        sessions.sort((a, b) => a.start_time.localeCompare(b.start_time));
+
+        // If no sessions, either show placeholder or demo data when ?demo=1
+        if (sessions.length === 0) {
+            const params = new URLSearchParams(window.location.search);
+            const demo = params.get('demo');
+            if (demo === '1') {
+                // Generate 8 sample sessions across the day (in-memory only)
+                const sampleBase = new Date(date);
+                sampleBase.setHours(8, 0, 0, 0);
+                const sampleSessions = [];
+                const tags = ['Coding','Emails','Design','Meeting','Review','Planning','Research','Break'];
+                for (let i=0;i<8;i++){
+                    const start = new Date(sampleBase.getTime() + i * (60+ Math.floor(Math.random()*90)) * 60000);
+                    const dur = [25,30,45,60,15,20,35,50][i%8];
+                    const sh = start.getHours().toString().padStart(2,'0');
+                    const sm = start.getMinutes().toString().padStart(2,'0');
+                    const end = new Date(start.getTime() + dur*60000);
+                    const eh = end.getHours().toString().padStart(2,'0');
+                    const em = end.getMinutes().toString().padStart(2,'0');
+                    sampleSessions.push({
+                        id: `demo-${i}`,
+                        session_type: 'focus',
+                        start_time: `${sh}:${sm}`,
+                        end_time: `${eh}:${em}`,
+                        duration: dur,
+                        created_at: new Date(start).toISOString(),
+                        tags: [tags[i%tags.length]]
+                    });
+                }
+                sessions = sampleSessions;
+            } else {
+                const empty = document.createElement('div');
+                empty.className = 'timeline-empty';
+                empty.textContent = 'No sessions for this day';
+                listEl.appendChild(empty);
+                return;
+            }
+        }
+
+        // Summary
+        if (summaryEl) {
+            const totalMinutes = sessions.reduce((s, item) => s + (item.duration || 0), 0);
+            summaryEl.textContent = `${sessions.length} sessions • ${Math.floor(totalMinutes/60)}h ${totalMinutes%60}m`;
+        }
+
+        // Build items
+        sessions.forEach(session => {
+            const item = document.createElement('div');
+            item.className = 'timeline-item';
+
+            const node = document.createElement('div');
+            node.className = 'timeline-node';
+            item.appendChild(node);
+
+            const timeCol = document.createElement('div');
+            timeCol.className = 'session-time';
+            // Show start - end
+            const start = session.start_time || '';
+            const end = session.end_time || '';
+            timeCol.textContent = `${start}${end ? ' - ' + end : ''}`;
+            item.appendChild(timeCol);
+
+            // Duration badge next to time
+            const durationBadge = document.createElement('div');
+            durationBadge.className = 'duration-badge';
+            durationBadge.textContent = `${session.duration || 0} min`;
+            item.appendChild(durationBadge);
+
+            const meta = document.createElement('div');
+            meta.className = 'session-meta';
+
+            const titleWrap = document.createElement('div');
+            titleWrap.style.display = 'flex';
+            titleWrap.style.flexDirection = 'column';
+
+            const mainTitle = document.createElement('div');
+            mainTitle.className = 'session-main-title';
+
+            // Determine a proper title and tag separately to avoid duplication.
+            // Prefer an explicit session.title. Don't show session_type when a tag exists.
+            let titleCandidate = '';
+            if (session.title && String(session.title).trim()) {
+                titleCandidate = String(session.title).trim();
+            }
+
+            // Parse first tag (if any) once and reuse
+            let tagName = '';
+            let tagIcon = null;
+            if (session.tags && session.tags.length) {
+                const raw = session.tags[0];
+                if (typeof raw === 'string') {
+                    tagName = raw;
+                } else if (raw && typeof raw === 'object') {
+                    tagName = raw.name || raw.label || '';
+                    tagIcon = raw.icon || raw.iconName || null;
+                }
+            }
+
+            // If there is no explicit title and there is no tag, fallback to session_type.
+            if (!titleCandidate && !tagName && session.session_type) {
+                titleCandidate = session.session_type.charAt(0).toUpperCase() + session.session_type.slice(1);
+            }
+
+            // If titleCandidate equals the tag name, or titleCandidate is empty (and tag exists), hide it.
+            if (!titleCandidate || (titleCandidate && tagName && titleCandidate.toLowerCase() === tagName.toLowerCase())) {
+                mainTitle.style.display = 'none';
+            } else {
+                mainTitle.textContent = titleCandidate;
+                mainTitle.style.fontWeight = '700';
+                mainTitle.style.color = 'var(--st-text-primary)';
+            }
+
+            titleWrap.appendChild(mainTitle);
+            meta.appendChild(titleWrap);
+
+            // Tags / icon - support string or object tag entries
+            if (tagName) {
+                const tag = document.createElement('div');
+                tag.className = 'tag-pill';
+                // If we have an icon string like 'ri-' or 'ph-', render an <i>
+                if (tagIcon && (tagIcon.startsWith('ri-') || tagIcon.startsWith('ph-'))) {
+                    const iconEl = document.createElement('i');
+                    if (tagIcon.startsWith('ph-')) iconEl.className = 'ph ' + tagIcon;
+                    else iconEl.className = tagIcon;
+                    iconEl.style.marginRight = '8px';
+                    tag.appendChild(iconEl);
+                }
+                const nameNode = document.createElement('span');
+                nameNode.textContent = tagName || '-';
+                tag.appendChild(nameNode);
+                // append tag pill to the right side: we'll attach to item, not meta
+                // to ensure it appears after the meta block
+                item.appendChild(tag);
+            }
+
+            item.appendChild(meta);
+
+            // Actions
+            const actions = document.createElement('div');
+            actions.className = 'session-actions';
+
+            const editBtn = document.createElement('button');
+            editBtn.className = 'action-btn action-edit';
+            editBtn.title = 'Edit session';
+            editBtn.innerHTML = '<i class="ri-edit-line"></i>';
+            editBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (window.sessionManager) window.sessionManager.openEditSessionModal(session, date);
+            });
+
+            const delBtn = document.createElement('button');
+            delBtn.className = 'action-btn action-delete';
+            delBtn.title = 'Delete session';
+            delBtn.innerHTML = '<i class="ri-delete-bin-line"></i>';
+            delBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                if (!confirm('Delete this session?')) return;
+                if (window.sessionManager) {
+                    // perform deletion and refresh
+                    window.sessionManager.selectedDate = date;
+                    window.sessionManager.currentEditingSession = session;
+                    await window.sessionManager.deleteCurrentSession();
+                }
+            });
+
+            actions.appendChild(editBtn);
+            actions.appendChild(delBtn);
+            item.appendChild(actions);
+
+            listEl.appendChild(item);
+        });
+    }
+
+    
 
 
     async updateCalendar() {
@@ -1085,32 +1346,48 @@ true // All sessions are focus sessions now
                 dayEl.classList.add('today');
             }
 
-            // Add session dots based on SessionManager data
-            const dots = document.createElement('div');
-            dots.className = 'calendar-day-dots';
-
-            // Get sessions from SessionManager for this date
+            // Instead of a separate box, color the day number as a badge (user requested)
+            let totalMinutes = 0;
             if (window.sessionManager) {
-                const sessions = window.sessionManager.getSessionsForDate(dayDate);
+                const sessions = window.sessionManager.getSessionsForDate(dayDate) || [];
                 const focusSessions = sessions.filter(s => s.session_type === 'focus' || s.session_type === 'custom');
-                
-                if (focusSessions.length > 0) {
-                    dayEl.classList.add('has-sessions');
-                    // Create dots for completed focus sessions
-                    const numDots = Math.min(focusSessions.length, 5); // Max 5 dots
-                    for (let i = 0; i < numDots; i++) {
-                        const dot = document.createElement('div');
-                        dot.className = 'calendar-dot';
-                        dots.appendChild(dot);
-                    }
-                }
+                totalMinutes = focusSessions.reduce((sum, s) => sum + (s.duration || 0), 0);
             }
 
-            dayEl.appendChild(dots);
+            // Map minutes to a bucket color
+            const badgeColor = this.mapMinutesToBucketColor(totalMinutes);
 
-            // Add click event
-            dayEl.addEventListener('click', async () => {
-                await this.selectDay(dayDate);
+            // Apply coloring to the entire day cell background (fill the cell)
+            if (totalMinutes > 0) {
+                dayEl.classList.add('has-sessions');
+                // Set full cell background
+                dayEl.style.backgroundColor = badgeColor;
+                // Ensure readable text color for day number
+                if (badgeColor && badgeColor !== '#ebedf0') {
+                    dayEl.style.color = '#ffffff';
+                    dayNumber.style.color = '#ffffff';
+                } else {
+                    dayEl.style.color = '';
+                    dayNumber.style.color = 'var(--shared-text)';
+                }
+                // Remove badge-specific class if present
+                dayNumber.classList.remove('calendar-badge');
+                dayNumber.title = `${totalMinutes} minutes`;
+                dayEl.dataset.minutes = totalMinutes;
+            } else {
+                // Reset any previous styling
+                dayEl.classList.remove('has-sessions');
+                dayEl.style.backgroundColor = '';
+                dayEl.style.color = '';
+                dayNumber.classList.remove('calendar-badge');
+                dayNumber.style.color = '';
+                dayNumber.title = '';
+                delete dayEl.dataset.minutes;
+            }
+
+            // Add click event and pass the event so selectDay can highlight the clicked element
+            dayEl.addEventListener('click', async (evt) => {
+                await this.selectDay(dayDate, evt);
             });
 
             calendarGrid.appendChild(dayEl);
@@ -1121,7 +1398,38 @@ true // All sessions are focus sessions now
         return TimeUtils.isSameDay(date1, date2);
     }
 
-    async selectDay(date) {
+    // Map total minutes to a GitHub-like contribution color bucket (green shades)
+    mapMinutesToBucketColor(minutes) {
+        // Bucket thresholds (in minutes)
+        const thresholds = [0, 30, 90, 180, 240]; // 0, small, medium, high, very high
+        // Palette matching green intensities (level 0 = empty/white)
+        const palette = [
+            '#ebedf0', // 0
+            '#9be9a8', // 1
+            '#40c463', // 2
+            '#30a14e', // 3
+            '#216e39'  // 4
+        ];
+
+        if (!minutes || minutes <= 0) return palette[0];
+
+        const m = Math.min(minutes, thresholds[thresholds.length - 1]);
+        // Find highest bucket index where minutes > threshold
+        let idx = 0;
+        for (let i = 1; i < thresholds.length; i++) {
+            if (m > thresholds[i - 1] && m <= thresholds[i]) {
+                idx = i;
+                break;
+            }
+            if (m > thresholds[thresholds.length - 1]) {
+                idx = thresholds.length - 1;
+            }
+        }
+
+        return palette[idx] || palette[palette.length - 1];
+    }
+
+    async selectDay(date, evt) {
         // Remove previous selection
         const calendarDays = document.querySelectorAll('.calendar-day');
         if (calendarDays.length > 0) {
@@ -1129,9 +1437,9 @@ true // All sessions are focus sessions now
                 day.classList.remove('selected');
             });
 
-            // Add selection to clicked day
-            if (event && event.currentTarget) {
-                event.currentTarget.classList.add('selected');
+            // Add selection to clicked day if event present
+            if (evt && evt.currentTarget) {
+                evt.currentTarget.classList.add('selected');
             }
         }
 
@@ -1585,7 +1893,9 @@ true // All sessions are focus sessions now
 
     addTooltipEvents(element) {
         element.addEventListener('mouseenter', (e) => {
-            const tooltipText = e.target.dataset.tooltip;
+            // Use currentTarget so child elements don't block tooltip retrieval
+            const el = e.currentTarget;
+            const tooltipText = el.dataset.tooltip;
             if (!tooltipText) return;
 
             // Clear any pending tooltip removal
@@ -1602,8 +1912,8 @@ true // All sessions are focus sessions now
             tooltipElement.className = 'custom-tooltip';
             tooltipElement.textContent = tooltipText;
 
-            // Position tooltip above the element
-            const rect = e.target.getBoundingClientRect();
+            // Position tooltip above the element (use the element's bounding rect)
+            const rect = el.getBoundingClientRect();
             const scrollTop = window.pageYOffset || document.documentElement.scrollTop;
             const scrollLeft = window.pageXOffset || document.documentElement.scrollLeft;
 
@@ -1650,11 +1960,16 @@ true // All sessions are focus sessions now
             });
         });
 
-        element.addEventListener('mouseleave', () => {
-            // Add slight delay to prevent flicker when moving between adjacent elements
+        element.addEventListener('mouseleave', (e) => {
+            // Add a very small debounce to prevent flicker when moving between adjacent elements
+            // Reduced from 50ms to 10ms to make tooltip switches feel instant while still avoiding flicker.
+            const el = e.currentTarget;
             this.tooltipTimeout = setTimeout(() => {
-                this.removeTooltip();
-            }, 50);
+                // Only remove tooltip if we're no longer inside the element
+                if (!el.matches(':hover')) {
+                    this.removeTooltip();
+                }
+            }, 10);
         });
     }
 
@@ -1667,17 +1982,23 @@ true // All sessions are focus sessions now
 
         // Use stored reference first, then fallback to querySelector
         if (this.currentTooltip && this.currentTooltip.parentNode) {
-            this.currentTooltip.style.opacity = '0';
+            const tooltipToRemove = this.currentTooltip;
+            tooltipToRemove.style.opacity = '0';
             setTimeout(() => {
-                if (this.currentTooltip && this.currentTooltip.parentNode) {
-                    this.currentTooltip.parentNode.removeChild(this.currentTooltip);
+                try {
+                    if (tooltipToRemove && tooltipToRemove.parentNode) {
+                        tooltipToRemove.parentNode.removeChild(tooltipToRemove);
+                    }
+                } catch (e) {
+                    // Ignore dom removal errors
                 }
-                this.currentTooltip = null;
-            }, 200);
+                if (this.currentTooltip === tooltipToRemove) {
+                    this.currentTooltip = null;
+                }
+            }, 100);
             return;
         }
 
-        // Fallback: remove any remaining tooltips
         const existingTooltips = document.querySelectorAll('.custom-tooltip');
         existingTooltips.forEach(tooltip => {
             tooltip.style.opacity = '0';
@@ -2360,6 +2681,23 @@ true // All sessions are focus sessions now
             }
         }
 
+        // Show/hide monthly peak day card (Haftanın En Odaklanılan Günü)
+        const monthlyPeakDayCard = document.getElementById('monthly-peak-day');
+        if (monthlyPeakDayCard) {
+            if (period === 'monthly') {
+                monthlyPeakDayCard.classList.add('active');
+            } else {
+                monthlyPeakDayCard.classList.remove('active');
+            }
+        }
+
+        // Show/hide yearly peak day card (only visible in yearly period)
+        const yearlyPeakDayCard = document.getElementById('yearly-peak-day');
+        if (yearlyPeakDayCard) {
+            if (period === 'yearly') yearlyPeakDayCard.classList.add('active');
+            else yearlyPeakDayCard.classList.remove('active');
+        }
+
         // Show/hide yearly focus trend card
         const yearlyTrendCard = document.getElementById('yearly-focus-trend');
         if (yearlyTrendCard) {
@@ -2380,6 +2718,16 @@ true // All sessions are focus sessions now
             }
         }
 
+        // Show/hide yearly peak focus card (only visible in yearly period)
+        const yearlyPeakCard = document.getElementById('yearly-peak-focus');
+        if (yearlyPeakCard) {
+            if (period === 'yearly') {
+                yearlyPeakCard.classList.add('active');
+            } else {
+                yearlyPeakCard.classList.remove('active');
+            }
+        }
+
         // Show/hide focus trend card
         const focusTrendCard = document.getElementById('focus-trend-card');
         if (focusTrendCard) {
@@ -2387,6 +2735,47 @@ true // All sessions are focus sessions now
                 focusTrendCard.classList.remove('hidden');
             } else {
                 focusTrendCard.classList.add('hidden');
+            }
+        }
+
+        // Show/hide Tag Usage card (only visible in weekly period)
+        // Weekly tag usage card
+        const tagUsageCard = document.querySelector('.tag-usage-week-card');
+        if (tagUsageCard) {
+            if (period === 'weekly') {
+                tagUsageCard.classList.remove('hidden');
+            } else {
+                tagUsageCard.classList.add('hidden');
+            }
+        }
+
+        // Daily tag usage card (only visible in daily period)
+        const tagUsageDayCard = document.querySelector('.tag-usage-day-card');
+        if (tagUsageDayCard) {
+            if (period === 'daily') {
+                tagUsageDayCard.classList.remove('hidden');
+            } else {
+                tagUsageDayCard.classList.add('hidden');
+            }
+        }
+
+        // Monthly tag usage card (only visible in monthly period)
+        const tagUsageMonthCard = document.querySelector('.tag-usage-month-card');
+        if (tagUsageMonthCard) {
+            if (period === 'monthly') {
+                tagUsageMonthCard.classList.remove('hidden');
+            } else {
+                tagUsageMonthCard.classList.add('hidden');
+            }
+        }
+
+        // Yearly tag usage card (only visible in yearly period)
+        const tagUsageYearCard = document.querySelector('.tag-usage-year-card');
+        if (tagUsageYearCard) {
+            if (period === 'yearly') {
+                tagUsageYearCard.classList.remove('hidden');
+            } else {
+                tagUsageYearCard.classList.add('hidden');
             }
         }
 
@@ -2437,7 +2826,8 @@ true // All sessions are focus sessions now
     updateDailyDisplay(date) {
         const dayDisplay = document.getElementById('day-display');
         if (dayDisplay) {
-            const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
+            // Desired format: "Monday, 13 Oct 2025"
+            const options = { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' };
             dayDisplay.textContent = date.toLocaleDateString('en-US', options);
         }
     }
@@ -2570,7 +2960,8 @@ true // All sessions are focus sessions now
         await this.updateSelectedDayDetails(this.currentDate);
         await this.updateFocusSummaryForPeriod();
         this.updateDailyChart();
-        await this.updateTagUsageChart();
+        // Update daily tag usage chart for the selected date
+        await this.updateDailyTagUsageChart(this.currentDate);
         await this.updateFocusTrend(this.currentDate); // Add focus trend update
     // Ensure yearly focus trend updates too
     this.updateYearlyFocusTrend();
@@ -2586,6 +2977,106 @@ true // All sessions are focus sessions now
         if (this.monthlyPeakFocus) {
             const peakResult = this.computeMonthlyPeakFocus();
             this.monthlyPeakFocus.render(peakResult);
+        }
+    }
+
+    async updateDailyTagUsageChart(date = this.currentDate) {
+        try {
+            // Collect tags and sessions for the specific date
+            const tags = window.tagManager ? window.tagManager.tags : [];
+            const sessions = window.sessionManager ? window.sessionManager.getSessionsForDate(date) : [];
+
+            // If no sessions, we'll still call render to show placeholder / empty slices
+            // Build start/end without mutating the provided date
+            const startDate = new Date(date);
+            startDate.setHours(0, 0, 0, 0);
+            const endDate = new Date(date);
+            endDate.setHours(23, 59, 59, 999);
+            const tagStatsData = this.tagStatistics.getTagUsageStatistics(sessions, tags, startDate, endDate);
+
+            // Render into daily containers
+            this.tagStatistics.renderTagPieChart('tag-pie-chart-day', 'tag-legend-day', tagStatsData);
+        } catch (error) {
+            console.error('Error updating daily tag usage chart:', error);
+            const chartContainer = document.getElementById('tag-pie-chart-day');
+            const legendContainer = document.getElementById('tag-legend-day');
+            if (chartContainer) chartContainer.innerHTML = `<div class="pie-chart-placeholder"><i class="ri-price-tag-line"></i><span>Error loading data</span></div>`;
+            if (legendContainer) legendContainer.innerHTML = '';
+        }
+    }
+
+    async updateMonthlyTagUsageChart(date = this.currentDate) {
+        try {
+            // Build start and end of the month
+            const year = date.getFullYear();
+            const month = date.getMonth();
+            const startDate = new Date(year, month, 1, 0, 0, 0, 0);
+            const endDate = new Date(year, month + 1, 0, 23, 59, 59, 999);
+
+            // Collect tags and sessions for the month
+            const tags = window.tagManager ? window.tagManager.tags : [];
+            const sessions = [];
+
+            for (let d = 1; d <= endDate.getDate(); d++) {
+                const dayDate = new Date(year, month, d);
+                if (window.sessionManager) {
+                    const dailySessions = window.sessionManager.getSessionsForDate(dayDate) || [];
+                    const focusSessions = dailySessions
+                        .filter(s => {
+                            const sessionType = s.session_type || s.type;
+                            return sessionType === 'focus' || sessionType === 'custom';
+                        })
+                        .map(session => ({ ...session, date: dayDate.toISOString().split('T')[0] }));
+                    sessions.push(...focusSessions);
+                }
+            }
+
+            const tagStatsData = this.tagStatistics.getTagUsageStatistics(sessions, tags, startDate, endDate);
+            this.tagStatistics.renderTagPieChart('tag-pie-chart-month', 'tag-legend-month', tagStatsData);
+        } catch (error) {
+            console.error('Error updating monthly tag usage chart:', error);
+            const chartContainer = document.getElementById('tag-pie-chart-month');
+            const legendContainer = document.getElementById('tag-legend-month');
+            if (chartContainer) chartContainer.innerHTML = `<div class="pie-chart-placeholder"><i class="ri-price-tag-line"></i><span>Error loading data</span></div>`;
+            if (legendContainer) legendContainer.innerHTML = '';
+        }
+    }
+
+    async updateYearlyTagUsageChart(date = this.currentDate) {
+        try {
+            const year = date.getFullYear();
+            const startDate = new Date(year, 0, 1, 0, 0, 0, 0);
+            const endDate = new Date(year, 11, 31, 23, 59, 59, 999);
+
+            const tags = window.tagManager ? window.tagManager.tags : [];
+            const sessions = [];
+
+            // Iterate through each day of the year
+            for (let m = 0; m < 12; m++) {
+                const daysInMonth = new Date(year, m + 1, 0).getDate();
+                for (let d = 1; d <= daysInMonth; d++) {
+                    const dayDate = new Date(year, m, d);
+                    if (window.sessionManager) {
+                        const dailySessions = window.sessionManager.getSessionsForDate(dayDate) || [];
+                        const focusSessions = dailySessions
+                            .filter(s => {
+                                const sessionType = s.session_type || s.type;
+                                return sessionType === 'focus' || sessionType === 'custom';
+                            })
+                            .map(session => ({ ...session, date: dayDate.toISOString().split('T')[0] }));
+                        sessions.push(...focusSessions);
+                    }
+                }
+            }
+
+            const tagStatsData = this.tagStatistics.getTagUsageStatistics(sessions, tags, startDate, endDate);
+            this.tagStatistics.renderTagPieChart('tag-pie-chart-year', 'tag-legend-year', tagStatsData);
+        } catch (error) {
+            console.error('Error updating yearly tag usage chart:', error);
+            const chartContainer = document.getElementById('tag-pie-chart-year');
+            const legendContainer = document.getElementById('tag-legend-year');
+            if (chartContainer) chartContainer.innerHTML = `<div class="pie-chart-placeholder"><i class="ri-price-tag-line"></i><span>Error loading data</span></div>`;
+            if (legendContainer) legendContainer.innerHTML = '';
         }
     }
 
@@ -2643,6 +3134,92 @@ true // All sessions are focus sessions now
         }
     }
 
+    // Lazy initialize Yearly PeakFocusTime component via dynamic import
+    async ensureYearlyPeakFocusInitialized() {
+        if (this.yearlyPeakFocus) return;
+        try {
+            const module = await import('../components/peak-focus-time.js');
+            const PeakFocusTime = module.PeakFocusTime;
+            this.yearlyPeakFocus = new PeakFocusTime({ containerId: 'yearly-peak-focus', type: 'yearly' });
+        } catch (e) {
+            console.warn('Failed to initialize Yearly PeakFocusTime component:', e);
+            this.yearlyPeakFocus = null;
+        }
+    }
+
+    // Compute yearly peak focus: average minutes per hour across all days in the selected year
+    computeYearlyPeakFocus() {
+        const averages = new Array(24).fill(0);
+        if (!window.sessionManager) {
+            return { averages, peakHour: 0, peakValue: 0 };
+        }
+
+        const current = new Date(this.currentDate);
+        const year = current.getFullYear();
+
+        // Count total days in the year
+        const startOfYear = new Date(year, 0, 1);
+        const endOfYear = new Date(year, 11, 31);
+        const totalDays = Math.floor((endOfYear - startOfYear) / (24 * 60 * 60 * 1000)) + 1;
+
+        // Sum minutes per hour across every day of the year
+        for (let m = 0; m < 12; m++) {
+            const daysInMonth = new Date(year, m + 1, 0).getDate();
+            for (let d = 1; d <= daysInMonth; d++) {
+                const date = new Date(year, m, d);
+                const sessions = window.sessionManager.getSessionsForDate(date) || [];
+
+                sessions.forEach(session => {
+                    const type = session.session_type || session.type;
+                    if (type !== 'focus' && type !== 'custom') return;
+                    if (!session.start_time || !session.end_time) return;
+
+                    const [sh, sm] = session.start_time.split(':').map(Number);
+                    const [eh, em] = session.end_time.split(':').map(Number);
+                    let startMin = sh * 60 + sm;
+                    let endMin = eh * 60 + em;
+
+                    // normalize if session ends before or equal to start - treat as zero-length
+                    if (endMin <= startMin) endMin = startMin;
+
+                    // Cap session to the current day
+                    const dayEnd = 24 * 60;
+                    endMin = Math.min(endMin, dayEnd);
+
+                    // iterate over hours covered
+                    let cur = startMin;
+                    while (cur < endMin) {
+                        const hour = Math.floor(cur / 60);
+                        const hourStart = hour * 60;
+                        const hourEnd = hourStart + 60;
+                        const segEnd = Math.min(endMin, hourEnd);
+                        const segStart = Math.max(cur, hourStart);
+                        const minutes = Math.max(0, segEnd - segStart);
+                        if (hour >= 0 && hour < 24) averages[hour] += minutes;
+                        cur = segEnd;
+                    }
+                });
+            }
+        }
+
+        // Convert totals to averages per day (divide by number of days in year)
+        for (let h = 0; h < 24; h++) {
+            averages[h] = averages[h] / totalDays;
+        }
+
+        // Find peak hour (highest average). If multiple, pick first
+        let peakHour = 0;
+        let peakValue = averages[0];
+        for (let h = 1; h < 24; h++) {
+            if (averages[h] > peakValue) {
+                peakValue = averages[h];
+                peakHour = h;
+            }
+        }
+
+        return { averages, peakHour, peakValue };
+    }
+
     async refreshMonthlyData() {
         // Update for monthly view
         this.displayMonth = new Date(this.currentDate);
@@ -2652,15 +3229,168 @@ true // All sessions are focus sessions now
     // Update yearly focus trend too
     this.updateYearlyFocusTrend();
         await this.updateTagUsageChart();
+        // Also update monthly tag usage chart when in monthly view
+        try {
+            await this.updateMonthlyTagUsageChart();
+        } catch (e) {
+            console.warn('Failed to update monthly tag usage chart:', e);
+        }
         
         // Update monthly focus distribution
         this.updateMonthlyFocusDistribution();
         
         // Update monthly focus trend
         this.updateMonthlyFocusTrend();
+        // Ensure MonthlyPeakDay component exists and render
+        try {
+            await this.ensureMonthlyPeakDayInitialized();
+            if (this.monthlyPeakDay) {
+                const peakDayResult = this.computeMonthlyPeakDay();
+                this.monthlyPeakDay.render(peakDayResult);
+            }
+        } catch (e) {
+            console.warn('Failed to render MonthlyPeakDay component:', e);
+        }
         
         // Update navigator buttons
         this.updateNavigatorButtons();
+    }
+
+    // Compute which weekday had the most focus during the selected month
+    computeMonthlyPeakDay() {
+        // We need to calculate average minutes per weekday for the selected month.
+        // For each weekday (Mon=0..Sun=6):
+        //  - sum total minutes across all occurrences of that weekday in the month
+        //  - count how many times that weekday occurs in the month
+        //  - average = sum / count (or 0 if count === 0)
+        const totals = new Array(7).fill(0); // sum of minutes per weekday
+        const counts = new Array(7).fill(0); // occurrences of each weekday in the month
+
+        if (!window.sessionManager) {
+            return { totalsByWeekday: totals.map(() => 0), peakDayIndex: 0, peakValue: 0 };
+        }
+
+        const current = this.displayMonth ? new Date(this.displayMonth) : new Date(this.currentDate);
+        const year = current.getFullYear();
+        const month = current.getMonth();
+        const lastDay = new Date(year, month + 1, 0).getDate();
+
+        // First, compute counts of each weekday in the month
+        for (let d = 1; d <= lastDay; d++) {
+            const date = new Date(year, month, d);
+            const jsDay = date.getDay(); // 0=Sun..6=Sat
+            const idx = (jsDay + 6) % 7; // convert to Mon=0..Sun=6
+            counts[idx] += 1;
+        }
+
+        // Then sum durations for sessions falling in that month grouped by weekday
+        for (let d = 1; d <= lastDay; d++) {
+            const date = new Date(year, month, d);
+            const sessions = window.sessionManager.getSessionsForDate(date) || [];
+
+            sessions.forEach(session => {
+                const type = session.session_type || session.type;
+                if (type !== 'focus' && type !== 'custom') return;
+                const duration = Number(session.duration) || 0; // minutes
+                const jsDay = date.getDay();
+                const idx = (jsDay + 6) % 7;
+                totals[idx] += duration;
+            });
+        }
+
+        // Compute averages per weekday (minutes)
+        const averages = totals.map((sum, idx) => {
+            const cnt = counts[idx] || 0;
+            return cnt > 0 ? sum / cnt : 0;
+        });
+
+        // Find peak weekday (highest average). If tie or all zeros, pick first highest index
+        let peakDayIndex = 0;
+        let peakValue = averages[0] || 0;
+        for (let i = 1; i < 7; i++) {
+            if (averages[i] > peakValue) {
+                peakValue = averages[i];
+                peakDayIndex = i;
+            }
+        }
+
+        return { totalsByWeekday: averages, peakDayIndex, peakValue };
+    }
+
+    // Lazy initialize MonthlyPeakDay component via dynamic import
+    async ensureMonthlyPeakDayInitialized() {
+        if (this.monthlyPeakDay) return;
+        try {
+            const module = await import('../components/monthly-peak-day.js');
+            const MonthlyPeakDay = module.MonthlyPeakDay;
+            this.monthlyPeakDay = new MonthlyPeakDay({ containerId: 'monthly-peak-day' });
+        } catch (e) {
+            console.warn('Failed to initialize MonthlyPeakDay component:', e);
+            this.monthlyPeakDay = null;
+        }
+    }
+
+    // Lazy initialize YearlyPeakDay component via dynamic import (reuses MonthlyPeakDay component)
+    async ensureYearlyPeakDayInitialized() {
+        if (this.yearlyPeakDay) return;
+        try {
+            const module = await import('../components/monthly-peak-day.js');
+            const MonthlyPeakDay = module.MonthlyPeakDay;
+            this.yearlyPeakDay = new MonthlyPeakDay({ containerId: 'yearly-peak-day' });
+        } catch (e) {
+            console.warn('Failed to initialize YearlyPeakDay component:', e);
+            this.yearlyPeakDay = null;
+        }
+    }
+
+    // Compute yearly peak day: average minutes per weekday across the selected year
+    computeYearlyPeakDay() {
+        const totals = new Array(7).fill(0);
+        const counts = new Array(7).fill(0);
+
+        if (!window.sessionManager) {
+            return { totalsByWeekday: totals.map(() => 0), peakDayIndex: 0, peakValue: 0 };
+        }
+
+        const current = new Date(this.currentDate);
+        const year = current.getFullYear();
+
+        // Iterate through every day of the year
+        for (let m = 0; m < 12; m++) {
+            const daysInMonth = new Date(year, m + 1, 0).getDate();
+            for (let d = 1; d <= daysInMonth; d++) {
+                const date = new Date(year, m, d);
+                const jsDay = date.getDay(); // 0=Sun..6=Sat
+                const idx = (jsDay + 6) % 7; // convert to Mon=0..Sun=6
+                counts[idx] += 1;
+
+                const sessions = window.sessionManager.getSessionsForDate(date) || [];
+                sessions.forEach(session => {
+                    const type = session.session_type || session.type;
+                    if (type !== 'focus' && type !== 'custom') return;
+                    const duration = Number(session.duration) || 0;
+                    totals[idx] += duration;
+                });
+            }
+        }
+
+        // Compute averages per weekday
+        const averages = totals.map((sum, idx) => {
+            const cnt = counts[idx] || 0;
+            return cnt > 0 ? sum / cnt : 0;
+        });
+
+        // Find peak weekday
+        let peakDayIndex = 0;
+        let peakValue = averages[0] || 0;
+        for (let i = 1; i < 7; i++) {
+            if (averages[i] > peakValue) {
+                peakValue = averages[i];
+                peakDayIndex = i;
+            }
+        }
+
+        return { totalsByWeekday: averages, peakDayIndex, peakValue };
     }
 
     // MONTHLY FOCUS TREND
@@ -2728,21 +3458,28 @@ true // All sessions are focus sessions now
         // Prepare data for component (percentages will be handled by component using max value)
         const maxTotal = Math.max(thisMonthTotal, lastMonthTotal, twoMonthsTotal, 1);
 
+        const safePercent = (v) => Math.max(0, Math.min(100, v));
+
+        const thisMonthFill = (thisMonthTotal / maxTotal) * 100;
+        const lastMonthFill = (lastMonthTotal / maxTotal) * 100;
+        const twoMonthsFill = (twoMonthsTotal / maxTotal) * 100;
+
         const data = [
             {
-                label: 'Bu Ay',
+                label: 'Bu Ay (ŞU ANA KADAR)',
                 time: this.formatTimeForTrend(thisMonthTotal),
                 date: `${thisMonthStart.getMonth() + 1}/${thisMonthStart.getFullYear()}`,
                 value: thisMonthTotal,
-                percentage: (thisMonthTotal / maxTotal) * 100
+                percentage: thisMonthFill
             },
             {
                 label: 'Geçen Ay',
                 time: this.formatTimeForTrend(lastMonthTotal),
                 date: `${lastMonthStart.getMonth() + 1}/${lastMonthStart.getFullYear()}`,
                 value: lastMonthTotal,
-                percentage: (lastMonthTotal / maxTotal) * 100,
-                comparisonPercentage: (lastMonthUpToToday / maxTotal) * 100,
+                percentage: lastMonthFill,
+                // position the comparison dot proportionally inside last month's filled width
+                comparisonPercentage: lastMonthTotal > 0 ? safePercent((lastMonthUpToToday / lastMonthTotal) * lastMonthFill) : 0,
                 comparisonTooltip: this.formatTimeForTrend(lastMonthUpToToday)
             },
             {
@@ -2750,8 +3487,8 @@ true // All sessions are focus sessions now
                 time: this.formatTimeForTrend(twoMonthsTotal),
                 date: `${twoMonthsStart.getMonth() + 1}/${twoMonthsStart.getFullYear()}`,
                 value: twoMonthsTotal,
-                percentage: (twoMonthsTotal / maxTotal) * 100,
-                comparisonPercentage: (twoMonthsUpToToday / maxTotal) * 100,
+                percentage: twoMonthsFill,
+                comparisonPercentage: twoMonthsTotal > 0 ? safePercent((twoMonthsUpToToday / twoMonthsTotal) * twoMonthsFill) : 0,
                 comparisonTooltip: this.formatTimeForTrend(twoMonthsUpToToday)
             }
         ];
@@ -2764,6 +3501,12 @@ true // All sessions are focus sessions now
         await this.updateFocusSummaryForPeriod();
         await this.updateYearlyChart();
         await this.updateTagUsageChart();
+        // Also update yearly tag usage chart when in yearly view
+        try {
+            await this.updateYearlyTagUsageChart();
+        } catch (e) {
+            console.warn('Failed to update yearly tag usage chart:', e);
+        }
         
         // Update yearly focus distribution
         this.updateYearlyFocusDistribution();
@@ -2773,6 +3516,28 @@ true // All sessions are focus sessions now
         
         // Update navigator buttons
         this.updateNavigatorButtons();
+
+        // Ensure PeakFocusTime component exists for yearly and render
+        try {
+            await this.ensureYearlyPeakFocusInitialized();
+            if (this.yearlyPeakFocus) {
+                const peakResult = this.computeYearlyPeakFocus();
+                this.yearlyPeakFocus.render(peakResult);
+            }
+        } catch (e) {
+            console.warn('Failed to render Yearly PeakFocusTime component:', e);
+        }
+
+        // Ensure PeakDay (weekday) component exists for yearly and render
+        try {
+            await this.ensureYearlyPeakDayInitialized();
+            if (this.yearlyPeakDay) {
+                const peakDayResult = this.computeYearlyPeakDay();
+                this.yearlyPeakDay.render(peakDayResult);
+            }
+        } catch (e) {
+            console.warn('Failed to render Yearly PeakDay component:', e);
+        }
     }
 
     async updateFocusSummaryForPeriod() {
@@ -2849,10 +3614,21 @@ true // All sessions are focus sessions now
         const sessions = window.sessionManager.getSessionsForDate(this.currentDate);
         
         if (!sessions || sessions.length === 0) {
-            this.showDailyNoDataMessage(timelineBars);
+            // When there are no sessions for the day, render 24 hoverable columns
+            // with zero heights so the user can still interact with the timeline.
+            const hourlyData = this.createHourlyDistribution([]); // creates 24 empty hours
+
+            // Update total display
+            if (totalDisplay) totalDisplay.textContent = '0 saat 0 dk';
+
+            // Render Y-axis and grid (60-minute scale)
             if (yAxisContainer) this.renderDailyYAxis(yAxisContainer, 60);
             if (gridContainer) this.renderDailyGrid(gridContainer);
-            if (totalDisplay) totalDisplay.textContent = '0 saat 0 dk';
+
+            // Render zero-height bars (scaleMax = 60 minutes)
+            const scaleMax = 60;
+            this.renderDailyTimelineBars(timelineBars, hourlyData, scaleMax);
+
             return;
         }
 
@@ -2889,7 +3665,7 @@ true // All sessions are focus sessions now
     renderDailyYAxis(container, maxValue) {
         const labels = [60, 50, 40, 30, 20, 10, 0];
         container.innerHTML = labels.map(value => 
-            `<span class="timeline-y-label">${value === 0 ? '0 dk' : value}</span>`
+            `<span class="timeline-y-label">${value === 0 ? '0' : value}</span>`
         ).join('');
     }
 
@@ -3059,30 +3835,48 @@ true // All sessions are focus sessions now
         };
 
         // Helper function to get focus time up to current hour for a date
+        // Safer parsing: session.start_time / end_time expected as "HH:MM" strings.
         const getFocusTimeUpToCurrentHour = (targetDate) => {
-            const currentHour = new Date().getHours();
-            const currentMinute = new Date().getMinutes();
+            const now = new Date();
+            const currentHour = now.getHours();
+            const currentMinute = now.getMinutes();
+            const currentTimeInMinutes = currentHour * 60 + currentMinute;
+
             const sessions = window.sessionManager.getSessionsForDate(targetDate);
-            
-            const totalMinutes = sessions.reduce((sum, session) => {
-                if (session.session_type === 'focus' || session.session_type === 'custom') {
-                    const sessionDate = new Date(session.start_time);
-                    const sessionHour = sessionDate.getHours();
-                    const sessionMinute = sessionDate.getMinutes();
-                    
-                    // Only count sessions that started before or at current time
-                    if (sessionHour < currentHour || (sessionHour === currentHour && sessionMinute <= currentMinute)) {
-                        return sum + (session.duration || 0);
-                    }
-                }
-                return sum;
-            }, 0);
+
+            let totalMinutes = 0;
+
+            sessions.forEach(session => {
+                if (!(session.session_type === 'focus' || session.session_type === 'custom')) return;
+                if (!session.start_time || !session.end_time) return;
+
+                // Expecting HH:MM strings. Parse safely.
+                const [sh, sm] = ('' + session.start_time).split(':').map(Number);
+                const [eh, em] = ('' + session.end_time).split(':').map(Number);
+                if (Number.isNaN(sh) || Number.isNaN(sm) || Number.isNaN(eh) || Number.isNaN(em)) return;
+
+                const sessionStart = sh * 60 + sm;
+                const sessionEnd = eh * 60 + em;
+
+                // If sessionEnd <= sessionStart, treat as zero-length (defensive)
+                if (sessionEnd <= sessionStart) return;
+
+                // We want the portion of the session that occurs before or at currentTimeInMinutes
+                // Note: targetDate may be yesterday/evvelki; currentTimeInMinutes is a time-of-day measure -
+                // we interpret "şu ana kadar" relative to the current day's time-of-day.
+                const effectiveEnd = Math.min(sessionEnd, currentTimeInMinutes);
+                if (effectiveEnd <= sessionStart) return;
+
+                const duration = effectiveEnd - sessionStart;
+                totalMinutes += duration;
+            });
+
             return totalMinutes;
         };
 
-        // Helper function to format time
+        // Helper function to format time (0 olarak dakika gösterilir)
         const formatTime = (minutes) => {
-            if (minutes === 0) return '0 S';
+            if (minutes === 0) return '0 D';
             if (minutes < 60) {
                 return `${minutes} D`;
             }
@@ -3100,31 +3894,33 @@ true // All sessions are focus sessions now
             return `${date.getDate()} ${months[date.getMonth()]}`;
         };
 
-        // Calculate dates
-        const today = new Date();
-        const yesterday = new Date(today);
-        yesterday.setDate(yesterday.getDate() - 1);
-        const dayBefore = new Date(today);
-        dayBefore.setDate(dayBefore.getDate() - 2);
+    // Calculate base dates relative to the selected date
+    const baseDate = new Date(date);
+    const today = new Date(baseDate);
+    const yesterday = new Date(baseDate);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const dayBefore = new Date(baseDate);
+    dayBefore.setDate(dayBefore.getDate() - 2);
 
-        // Get focus times
-        const todayTotal = getTotalFocusTime(today);
-        const yesterdayTotal = getTotalFocusTime(yesterday);
-        const dayBeforeTotal = getTotalFocusTime(dayBefore);
-        
-        // Get focus times up to current hour for comparison
-        const yesterdaySameTimeTotal = getFocusTimeUpToCurrentHour(yesterday);
-        const dayBeforeSameTimeTotal = getFocusTimeUpToCurrentHour(dayBefore);
+    // Get focus times for the selected base date and previous days
+    const todayTotal = getTotalFocusTime(today);
+    const yesterdayTotal = getTotalFocusTime(yesterday);
+    const dayBeforeTotal = getTotalFocusTime(dayBefore);
+
+    // Get focus times up to current hour for comparison only when baseDate is today
+    const isViewingToday = this.isSameDay(baseDate, new Date());
+    const yesterdaySameTimeTotal = isViewingToday ? getFocusTimeUpToCurrentHour(yesterday) : 0;
+    const dayBeforeSameTimeTotal = isViewingToday ? getFocusTimeUpToCurrentHour(dayBefore) : 0;
 
         // Update text displays
         trendToday.textContent = formatTime(todayTotal);
         trendYesterday.textContent = formatTime(yesterdayTotal);
         trendDayBefore.textContent = formatTime(dayBeforeTotal);
 
-        // Update dates
-        if (trendTodayDate) trendTodayDate.textContent = formatDate(today);
-        if (trendYesterdayDate) trendYesterdayDate.textContent = formatDate(yesterday);
-        if (trendDayBeforeDate) trendDayBeforeDate.textContent = formatDate(dayBefore);
+    // Update dates (show labels based on selected base date)
+    if (trendTodayDate) trendTodayDate.textContent = formatDate(today);
+    if (trendYesterdayDate) trendYesterdayDate.textContent = formatDate(yesterday);
+    if (trendDayBeforeDate) trendDayBeforeDate.textContent = formatDate(dayBefore);
 
         // Calculate comparison text
         const hasData = todayTotal > 0 || yesterdayTotal > 0 || dayBeforeTotal > 0;
@@ -3155,10 +3951,27 @@ true // All sessions are focus sessions now
         const yesterdayPercent = (yesterdayTotal / maxMinutes) * 100;
         const dayBeforePercent = (dayBeforeTotal / maxMinutes) * 100;
         
-        // Calculate dot positions (percentage of the ENTIRE bar background for that day)
-        // This positions the dot relative to the background container, not just the filled portion
-        const yesterdayDotPercent = yesterdayTotal > 0 ? (yesterdaySameTimeTotal / maxMinutes) * 100 : 0;
-        const dayBeforeDotPercent = dayBeforeTotal > 0 ? (dayBeforeSameTimeTotal / maxMinutes) * 100 : 0;
+        // Calculate dot positions.
+        // Previously dots were positioned relative to the global max which made them not track the day's filled portion.
+        // New approach: compute each day's filled percentage (dayFillPercent = dayTotal / maxMinutes * 100),
+        // then position dot proportionally within that filled area: left = (sameTimeTotal / dayTotal) * dayFillPercent.
+        // If dayTotal is zero we place dot at 0% (start).
+        const safePercent = (v) => Math.max(0, Math.min(100, v));
+
+        const yesterdayFillPercent = yesterdayTotal > 0 ? (yesterdayTotal / maxMinutes) * 100 : 0;
+        const dayBeforeFillPercent = dayBeforeTotal > 0 ? (dayBeforeTotal / maxMinutes) * 100 : 0;
+
+        let yesterdayDotPercent = 0;
+        if (yesterdayTotal > 0) {
+            const relative = yesterdaySameTimeTotal / yesterdayTotal; // 0..1
+            yesterdayDotPercent = safePercent(relative * yesterdayFillPercent);
+        }
+
+        let dayBeforeDotPercent = 0;
+        if (dayBeforeTotal > 0) {
+            const relative = dayBeforeSameTimeTotal / dayBeforeTotal; // 0..1
+            dayBeforeDotPercent = safePercent(relative * dayBeforeFillPercent);
+        }
 
         // Update bars
         if (todayFill) {
@@ -3173,31 +3986,35 @@ true // All sessions are focus sessions now
 
         // Update dots - positioned on the bar showing "at this same time yesterday/day before"
         // If no work was done, show dot at the start (0%) to indicate comparison point
+        // Show dots only when viewing today (same-time comparison makes sense then)
         if (yesterdayDot && yesterdayTooltip) {
-            // Always show dot, even if no work was done (position at 0%)
-            yesterdayDot.style.left = `${yesterdayDotPercent}%`;
-            yesterdayDot.style.display = 'block';
-            yesterdayTooltip.textContent = formatTime(yesterdaySameTimeTotal);
+            if (isViewingToday) {
+                yesterdayDot.style.left = `${yesterdayDotPercent}%`;
+                yesterdayDot.style.display = 'block';
+                yesterdayTooltip.textContent = formatTime(yesterdaySameTimeTotal);
+                yesterdayTooltip.style.display = 'block';
+            } else {
+                yesterdayDot.style.display = 'none';
+                if (yesterdayTooltip) yesterdayTooltip.style.display = 'none';
+            }
         }
 
         if (dayBeforeDot && dayBeforeTooltip) {
-            // Always show dot, even if no work was done (position at 0%)
-            dayBeforeDot.style.left = `${dayBeforeDotPercent}%`;
-            dayBeforeDot.style.display = 'block';
-            dayBeforeTooltip.textContent = formatTime(dayBeforeSameTimeTotal);
+            if (isViewingToday) {
+                dayBeforeDot.style.left = `${dayBeforeDotPercent}%`;
+                dayBeforeDot.style.display = 'block';
+                dayBeforeTooltip.textContent = formatTime(dayBeforeSameTimeTotal);
+                dayBeforeTooltip.style.display = 'block';
+            } else {
+                dayBeforeDot.style.display = 'none';
+                if (dayBeforeTooltip) dayBeforeTooltip.style.display = 'none';
+            }
         }
 
-        // Show the card only if:
-        // 1. We're in daily view AND
-        // 2. The selected date is TODAY (not a past date)
+        // Show the card for the daily period regardless of whether the selected date is today
+        // (we have hidden the same-time comparison dots when viewing past dates)
         const isDaily = this.currentPeriod === 'daily';
-        const selectedDate = new Date(date);
-        const todayDate = new Date();
-        
-        // Compare dates (ignore time)
-        const isToday = selectedDate.toDateString() === todayDate.toDateString();
-        
-        if (isDaily && isToday) {
+        if (isDaily) {
             trendCard.classList.remove('hidden');
         } else {
             trendCard.classList.add('hidden');
@@ -3433,21 +4250,28 @@ true // All sessions are focus sessions now
         };
 
         // Prepare data for component
+        const safePercent = (v) => Math.max(0, Math.min(100, v));
+
+        const thisWeekFill = (thisWeekTotal / maxTotal) * 100;
+        const lastWeekFill = (lastWeekTotal / maxTotal) * 100;
+        const weekBeforeFill = (weekBeforeTotal / maxTotal) * 100;
+
         const data = [
             {
                 label: 'Bu Hafta (şu ana kadar)',
                 time: this.formatTimeForTrend(thisWeekTotal),
                 date: formatWeekDate(thisWeekStart),
                 value: thisWeekTotal,
-                percentage: (thisWeekTotal / maxTotal) * 100,
+                percentage: thisWeekFill,
             },
             {
                 label: 'Geçen Hafta',
                 time: this.formatTimeForTrend(lastWeekTotal),
                 date: formatWeekDate(lastWeekStart),
                 value: lastWeekTotal,
-                percentage: (lastWeekTotal / maxTotal) * 100,
-                comparisonPercentage: (lastWeekUpToNow / maxTotal) * 100,
+                percentage: lastWeekFill,
+                // position the comparison dot proportionally inside last week's filled width
+                comparisonPercentage: lastWeekTotal > 0 ? safePercent((lastWeekUpToNow / lastWeekTotal) * lastWeekFill) : 0,
                 comparisonTooltip: this.formatTimeForTrend(lastWeekUpToNow)
             },
             {
@@ -3455,8 +4279,8 @@ true // All sessions are focus sessions now
                 time: this.formatTimeForTrend(weekBeforeTotal),
                 date: formatWeekDate(weekBeforeStart),
                 value: weekBeforeTotal,
-                percentage: (weekBeforeTotal / maxTotal) * 100,
-                comparisonPercentage: (weekBeforeUpToNow / maxTotal) * 100,
+                percentage: weekBeforeFill,
+                comparisonPercentage: weekBeforeTotal > 0 ? safePercent((weekBeforeUpToNow / weekBeforeTotal) * weekBeforeFill) : 0,
                 comparisonTooltip: this.formatTimeForTrend(weekBeforeUpToNow)
             }
         ];
@@ -3549,21 +4373,27 @@ true // All sessions are focus sessions now
 
         const maxTotal = Math.max(thisYearTotal, lastYearTotal, yearBeforeTotal, 1);
 
+        const safePercent = (v) => Math.max(0, Math.min(100, v));
+
+        const thisYearFill = (thisYearTotal / maxTotal) * 100;
+        const lastYearFill = (lastYearTotal / maxTotal) * 100;
+        const yearBeforeFill = (yearBeforeTotal / maxTotal) * 100;
+
         const data = [
             {
                 label: `${currentYear} (şu ana kadar)`,
                 time: this.formatTimeForTrend(thisYearTotal),
                 date: currentYear.toString(),
                 value: thisYearTotal,
-                percentage: (thisYearTotal / maxTotal) * 100
+                percentage: thisYearFill
             },
             {
                 label: `${lastYear}`,
                 time: this.formatTimeForTrend(lastYearTotal),
                 date: lastYear.toString(),
                 value: lastYearTotal,
-                percentage: (lastYearTotal / maxTotal) * 100,
-                comparisonPercentage: (lastYearUpToNow / maxTotal) * 100,
+                percentage: lastYearFill,
+                comparisonPercentage: lastYearTotal > 0 ? safePercent((lastYearUpToNow / lastYearTotal) * lastYearFill) : 0,
                 comparisonTooltip: this.formatTimeForTrend(lastYearUpToNow)
             },
             {
@@ -3571,8 +4401,8 @@ true // All sessions are focus sessions now
                 time: this.formatTimeForTrend(yearBeforeTotal),
                 date: yearBefore.toString(),
                 value: yearBeforeTotal,
-                percentage: (yearBeforeTotal / maxTotal) * 100,
-                comparisonPercentage: (yearBeforeUpToNow / maxTotal) * 100,
+                percentage: yearBeforeFill,
+                comparisonPercentage: yearBeforeTotal > 0 ? safePercent((yearBeforeUpToNow / yearBeforeTotal) * yearBeforeFill) : 0,
                 comparisonTooltip: this.formatTimeForTrend(yearBeforeUpToNow)
             }
         ];
@@ -3642,7 +4472,7 @@ true // All sessions are focus sessions now
     }
 
     formatTimeForTrend(minutes) {
-        if (minutes === 0) return '0 S';
+        if (minutes === 0) return '0 D';
         const hours = Math.floor(minutes / 60);
         const mins = Math.round(minutes % 60);
         if (hours > 0 && mins > 0) {

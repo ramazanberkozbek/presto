@@ -31,7 +31,25 @@ export class TagStatistics {
     getTagUsageStatistics(sessions, tags, startDate, endDate) {
         // Filter sessions within the date range
         const filteredSessions = sessions.filter(session => {
-            const sessionDate = new Date(session.date || session.created_at);
+            // session.date may be a YYYY-MM-DD string (no time) or an ISO string.
+            let rawDate = session.date || session.created_at;
+            let sessionDate;
+
+            if (!rawDate) {
+                // fallback to created_at or skip
+                return false;
+            }
+
+            // If the value looks like YYYY-MM-DD, parse as local date at midnight
+            const ymdMatch = typeof rawDate === 'string' && rawDate.match(/^\d{4}-\d{2}-\d{2}$/);
+            if (ymdMatch) {
+                const [y, m, d] = rawDate.split('-').map(Number);
+                sessionDate = new Date(y, m - 1, d);
+            } else {
+                // Otherwise rely on Date constructor (handles ISO with time)
+                sessionDate = new Date(rawDate);
+            }
+
             return sessionDate >= startDate && sessionDate <= endDate;
         });
 
@@ -125,6 +143,38 @@ export class TagStatistics {
     }
 
     /**
+     * Get tag statistics for the month containing `date` (defaults to now)
+     * @param {Array} sessions
+     * @param {Array} tags
+     * @param {Date} date
+     */
+    getMonthTagStats(sessions, tags, date = new Date()) {
+        const startOfMonth = new Date(date.getFullYear(), date.getMonth(), 1);
+        startOfMonth.setHours(0, 0, 0, 0);
+
+        const endOfMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0);
+        endOfMonth.setHours(23, 59, 59, 999);
+
+        return this.getTagUsageStatistics(sessions, tags, startOfMonth, endOfMonth);
+    }
+
+    /**
+     * Get tag statistics for the given year (defaults to current year)
+     * @param {Array} sessions
+     * @param {Array} tags
+     * @param {number} year
+     */
+    getYearTagStats(sessions, tags, year = (new Date()).getFullYear()) {
+        const startOfYear = new Date(year, 0, 1);
+        startOfYear.setHours(0,0,0,0);
+
+        const endOfYear = new Date(year, 11, 31);
+        endOfYear.setHours(23,59,59,999);
+
+        return this.getTagUsageStatistics(sessions, tags, startOfYear, endOfYear);
+    }
+
+    /**
      * Format duration in seconds to human readable format
      * @param {number} seconds - Duration in seconds
      * @returns {string} Formatted duration (e.g., "2h 30m", "45m", "30s")
@@ -199,14 +249,14 @@ export class TagStatistics {
             chartContainer.innerHTML = `
                 <div class="pie-chart-placeholder" role="img" aria-label="No data" style="display:flex;flex-direction:column;align-items:center;justify-content:center;color:#374151;">
                     <div style="width:40px;height:40px;display:flex;align-items:center;justify-content:center;">
-                        <!-- Inline SVG pie chart icon (more explicit than relying on icon fonts) -->
-                        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <!-- Inline SVG pie chart icon (stroke set to white for visibility on dark placeholder) -->
+                        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M21 12A9 9 0 1 1 12 3" />
                             <path d="M12 12V3" />
                             <path d="M12 12h8" stroke-opacity="0.6" />
                         </svg>
                     </div>
-                    <span style="margin-top:8px;color:#111827;font-weight:600;font-size:14px;">No data available</span>
+                    <span style="margin-top:8px;color:white;font-weight:600;font-size:14px;">No data available</span>
                 </div>
             `;
             return;
@@ -237,7 +287,7 @@ export class TagStatistics {
                         ${iconHtml} ${stat.tag.name}
                     </div>
                     <div class="tag-legend-stats">
-                        <span class="tag-legend-time">${this.formatDuration(stat.duration)}</span>
+                        <span class="tag-legend-time"> ${this.formatDuration(stat.duration)}</span>
                         <span class="tag-legend-percent">${stat.percentage.toFixed(1)}%</span>
                     </div>
                 </div>
@@ -261,7 +311,7 @@ export class TagStatistics {
                         <i class="ri-more-line"></i> ${remainingStats.length} others
                     </div>
                     <div class="tag-legend-stats">
-                        <span class="tag-legend-time">${this.formatDuration(remainingDuration)}</span>
+                        <span class="tag-legend-time"> ${this.formatDuration(remainingDuration)}</span>
                         <span class="tag-legend-percent">${remainingPercentage.toFixed(1)}%</span>
                     </div>
                 </div>
